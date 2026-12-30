@@ -28,7 +28,6 @@ The formats are specified in [protocol/PROTOCOL.md](protocol/PROTOCOL.md): user 
 | `pkg/protocol/` | Go implementation of the formats |
 | `internal/vectors/` | Go program that generates the vectors |
 | `internal/testenclave/` | The same service with a [test issuer](#live-tests) in place of Google |
-| `internal/interop/` | Go program that plays the enclave service in a live test against another implementation |
 
 > [!IMPORTANT]
 > Change a format in one pull request that updates the specification, the Go code and the vectors together.
