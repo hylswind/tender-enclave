@@ -1,0 +1,56 @@
+[
+  {
+    "name": "IT and software",
+    "tags": [
+      "Software development",
+      "Cloud and hosting",
+      "Information security",
+      "Data and AI",
+      "Hardware"
+    ]
+  },
+  {
+    "name": "Professional services",
+    "tags": [
+      "Consulting",
+      "Legal",
+      "Finance and accounting",
+      "Human resources",
+      "Translation"
+    ]
+  },
+  {
+    "name": "Marketing and design",
+    "tags": [
+      "Advertising and marketing",
+      "Graphic and UI design",
+      "Video production",
+      "Event planning"
+    ]
+  },
+  {
+    "name": "Manufacturing and procurement",
+    "tags": [
+      "Raw materials",
+      "Components",
+      "Contract manufacturing",
+      "Packaging and printing",
+      "Office supplies"
+    ]
+  },
+  {
+    "name": "Engineering and operations",
+    "tags": [
+      "Construction and renovation",
+      "Equipment maintenance",
+      "Logistics and transport",
+      "Cleaning and security"
+    ]
+  },
+  {
+    "name": "Other",
+    "tags": [
+      "Other"
+    ]
+  }
+]
