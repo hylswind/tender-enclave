@@ -2,18 +2,18 @@
 
 *The trusted part of a confidential tender platform*
 
-[Overview](#overview) • [Files](#files) • [Usage](#usage) • [Testing](#testing)
+[Overview](#overview) • [Files](#files) • [Run the service](#run-the-service) • [Use the Go package](#use-the-go-package) • [Testing](#testing)
 
 On the platform, buyers post requests and sellers answer with sealed tenders. The design keeps the operator who runs the servers from reading a tender or learning who a buyer is. The enclave service is the one server component that handles this data in plaintext.
 
 ## Overview
 
-This repository currently holds the data formats of the enclave service and a Go package that implements them. The service itself is not here yet.
+The service has one endpoint, `POST /invoke`, with four operations: `register`, `create_request`, `submit_tender` and `award`. For each call it opens the sealed message, verifies the caller and every record passed in, applies the access rules, and returns signed and encrypted records for the operator to store. It keeps no application data, and connects only to Google, to fetch the keys that verify ID tokens.
 
 The formats are specified in [protocol/PROTOCOL.md](protocol/PROTOCOL.md): user certificates, sealed calls, signed records and the `POST /invoke` interface. They use ML-KEM-768 with HPKE for encryption, ML-DSA-65 for signatures and AES-256-GCM.
 
 > [!NOTE]
-> This is a proof of concept. The enclave service will run as an ordinary process, so whoever runs it can read its keys and memory.
+> This is a proof of concept. The enclave service runs as an ordinary process, so whoever runs it can read its keys and memory.
 
 ## Files
 
@@ -22,16 +22,58 @@ The formats are specified in [protocol/PROTOCOL.md](protocol/PROTOCOL.md): user 
 | [`protocol/PROTOCOL.md`](protocol/PROTOCOL.md) | Specification of the formats |
 | `protocol/tags.json` | The fixed tag list, by group |
 | `protocol/vectors/` | [Test vectors](#test-vectors) |
-| `pkg/protocol/` | Go implementation, standard library only |
+| `cmd/tender-enclave/` | The service program and its settings |
+| `internal/enclave/` | The four operations, the key file and the HTTP handler |
+| `internal/google/` | Verification of Google ID tokens |
+| `pkg/protocol/` | Go implementation of the formats |
 | `internal/vectors/` | Go program that generates the vectors |
+| `internal/testenclave/` | The same service with a [test issuer](#live-tests) in place of Google |
 | `internal/interop/` | Go program that plays the enclave service in a live test against another implementation |
 
 > [!IMPORTANT]
 > Change a format in one pull request that updates the specification, the Go code and the vectors together.
 
-## Usage
+The code uses only the Go standard library.
 
-You need the Go version in `go.mod`. Add the package to a Go module:
+## Run the service
+
+You need the Go version in `go.mod`, and the client ID of a Google OAuth client of type Desktop app.
+
+```sh
+export ENCLAVE_LISTEN_ADDR=127.0.0.1:8081
+export ENCLAVE_KEY_FILE=keys.json
+export ENCLAVE_PUBLIC_KEYS_FILE=public-keys.json
+export ENCLAVE_GOOGLE_CLIENT_ID=<client ID>
+go run ./cmd/tender-enclave
+```
+
+Or with Docker, which keeps both files in the volume `/data`:
+
+```sh
+docker build -t tender-enclave .
+docker run -p 127.0.0.1:8081:8080 -v enclave-data:/data -e ENCLAVE_GOOGLE_CLIENT_ID=<client ID> tender-enclave
+```
+
+### Settings
+
+| Environment variable | Meaning | In the Docker image |
+| --- | --- | --- |
+| `ENCLAVE_LISTEN_ADDR` | Address and port to listen on | `:8080` |
+| `ENCLAVE_KEY_FILE` | Private key file | `/data/keys.json` |
+| `ENCLAVE_PUBLIC_KEYS_FILE` | Public keys file, written at every start | `/data/public-keys.json` |
+| `ENCLAVE_GOOGLE_CLIENT_ID` | The only accepted audience of an ID token | Not set |
+| `ENCLAVE_RETENTION` | Optional. How long after its expiry a request still accepts awards, such as `90s` or `168h` | Not set, which means 7 days |
+
+The first start generates the keys. Later starts reuse the key file and never replace it.
+
+> [!CAUTION]
+> Keep the key file secret, and do not lose it. With new keys, the service rejects every certificate and record issued before.
+
+`POST /invoke` is plain HTTP and has no authentication of its own. Make it reachable only by the operator service.
+
+## Use the Go package
+
+Add the package to a Go module:
 
 ```sh
 go get github.com/hylswind/tender-enclave@main
@@ -53,6 +95,21 @@ call, caller, err := session.Verify(enclaveKey)
 ```sh
 go test ./...
 ```
+
+The tests sign ID tokens with an issuer of their own.
+
+### Live tests
+
+To test another program against the real service without a Google login:
+
+```sh
+go run ./internal/testenclave -listen 127.0.0.1:8081
+```
+
+It generates fresh keys, prints one line of JSON with `url`, `kem_public_key` and `signing_public_key`, and runs until standard input closes. Besides `POST /invoke` it serves `POST /token`, which takes `{ "email", "nonce" }` and answers `{ "id_token" }`.
+
+> [!WARNING]
+> It gives a certificate for any email to anyone who can reach it. The service program and the Docker image do not contain it, and no setting makes them accept its tokens.
 
 ### Test vectors
 
