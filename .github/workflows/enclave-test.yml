@@ -1,0 +1,23 @@
+name: Enclave test
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  enclave-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: false
+      - run: go vet ./cmd/... ./internal/enclave/... ./internal/google/... ./internal/testenclave/...
+      - run: go test -race ./cmd/... ./internal/enclave/... ./internal/google/... ./internal/testenclave/...
+      - name: Container image
+        run: docker build .
