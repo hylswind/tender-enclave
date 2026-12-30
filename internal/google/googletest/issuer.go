@@ -12,7 +12,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
-	"testing"
 	"time"
 
 	"github.com/hylswind/tender-enclave/internal/google"
@@ -30,11 +29,11 @@ type Issuer struct {
 	server *httptest.Server
 }
 
-func New(t *testing.T) *Issuer {
-	t.Helper()
+// New starts an issuer. It runs until Close.
+func New() *Issuer {
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
-		t.Fatal(err)
+		panic(err)
 	}
 	i := &Issuer{KeyID: "key-1", key: key}
 	i.server = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -46,9 +45,10 @@ func New(t *testing.T) *Issuer {
 		fmt.Fprintf(w, `{"keys":[{"kty":"RSA","alg":"RS256","use":"sig","kid":%q,"n":%q,"e":"AQAB"}]}`,
 			i.KeyID, base64.RawURLEncoding.EncodeToString(key.N.Bytes()))
 	}))
-	t.Cleanup(i.server.Close)
 	return i
 }
+
+func (i *Issuer) Close() { i.server.Close() }
 
 // Verifier returns a verifier that trusts this issuer in place of Google.
 func (i *Issuer) Verifier(now func() time.Time) *google.Verifier {

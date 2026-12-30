@@ -35,7 +35,8 @@ func newEnv(t *testing.T) *env {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e := &env{t: t, issuer: googletest.New(t), now: time.Unix(1800000000, 0)}
+	e := &env{t: t, issuer: googletest.New(), now: time.Unix(1800000000, 0)}
+	t.Cleanup(e.issuer.Close)
 	now := func() time.Time { return e.now }
 	e.s = &Service{Keys: keys, Google: e.issuer.Verifier(now), Retention: 7 * 24 * time.Hour, Now: now}
 	server := httptest.NewServer(e.s.Handler())
@@ -322,6 +323,7 @@ func (u *user) open(t *testing.T, info string, sealed []byte) []byte {
 }
 
 func TestRegisterRules(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	u, other := e.newUser("u@example.com"), e.newUser("other@example.com")
 	call := func(token string) (*protocol.Response, []protocol.Record) {
@@ -347,6 +349,7 @@ func TestRegisterRules(t *testing.T) {
 }
 
 func TestSizesDoNotDependOnEmail(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	sizes := map[string]bool{}
 	for _, email := range []string{"a@b.co", strings.Repeat("x", 60) + "@example.com"} {
@@ -365,6 +368,7 @@ func TestSizesDoNotDependOnEmail(t *testing.T) {
 }
 
 func TestCreateRequestRules(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	buyer := e.register("buyer@example.com", protocol.RoleBuyer)
 	seller := e.register("seller@example.com", protocol.RoleSeller)
@@ -414,6 +418,7 @@ func TestCreateRequestRules(t *testing.T) {
 }
 
 func TestCallAuthentication(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	buyer := e.register("buyer@example.com", protocol.RoleBuyer)
 	other := e.register("other@example.com", protocol.RoleBuyer)
@@ -436,6 +441,7 @@ func TestCallAuthentication(t *testing.T) {
 }
 
 func TestSubmitTenderRules(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	buyer := e.register("buyer@example.com", protocol.RoleBuyer)
 	seller := e.register("seller@example.com", protocol.RoleSeller)
@@ -488,6 +494,7 @@ func TestSubmitTenderRules(t *testing.T) {
 }
 
 func TestAwardRules(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	buyer := e.register("buyer@example.com", protocol.RoleBuyer)
 	stranger := e.register("stranger@example.com", protocol.RoleBuyer)
@@ -556,23 +563,23 @@ func TestAwardRules(t *testing.T) {
 
 // An award of the largest size must pass the body limit.
 func TestLargestAward(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	buyer := e.register("buyer@example.com", protocol.RoleBuyer)
 	seller := e.register("seller@example.com", protocol.RoleSeller)
 	id, request := e.create(buyer)
-	p := tenderParams(id)
-	p.Message = "a" + strings.Repeat("\x01", protocol.MaxMessage-1) // Six bytes each in JSON.
 	records := []protocol.Record{request}
 	var ids []string
 	for range protocol.MaxAwardBatch {
-		r, w := e.invoke(protocol.OpSubmitTender, protocol.Outer{RequestID: id, SellerEmail: seller.email},
-			e.seal(seller, protocol.OpSubmitTender, p), request)
-		own := result[protocol.SubmitTenderResult](t, r).Tender
-		pub, err := protocol.VerifyTender(e.s.Keys.Signing.PublicKey(), &own)
+		c := protocol.TenderContent{
+			TenderID: newID(), RequestID: id, SellerEmail: seller.email, Price: "1", Currency: "TWD",
+			Message: "a" + strings.Repeat("\x01", protocol.MaxMessage-1), // Six bytes each in JSON.
+		}
+		r, err := protocol.NewTenderRecord(e.s.Keys.Signing, buyer.kemPublic(t), seller.kemPublic(t), e.now.Unix(), c)
 		if err != nil {
 			t.Fatal(err)
 		}
-		ids, records = append(ids, pub.TenderID), append(records, w[0])
+		ids, records = append(ids, c.TenderID), append(records, *r)
 	}
 	if r, w := e.award(buyer, id, ids, records...); !r.OK || len(w) != protocol.MaxAwardBatch {
 		t.Errorf("%q, %d writes", r.Error, len(w))
@@ -580,6 +587,7 @@ func TestLargestAward(t *testing.T) {
 }
 
 func TestPlainErrors(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	sealed := protocol.Bytes(random(9297)).String()
 	for _, c := range []struct{ name, body, code string }{

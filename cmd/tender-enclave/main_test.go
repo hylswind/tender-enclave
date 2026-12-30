@@ -1,6 +1,8 @@
 package main
 
 import (
+	"os/exec"
+	"strings"
 	"testing"
 	"time"
 )
@@ -31,6 +33,22 @@ func TestLoadConfig(t *testing.T) {
 	for _, v := range []string{"7", "-1h", "week"} {
 		if _, err := load("ENCLAVE_RETENTION", v); err == nil {
 			t.Errorf("accepted a retention of %q", v)
+		}
+	}
+}
+
+// The test issuer must never be part of the service program.
+func TestNoTestCode(t *testing.T) {
+	out, err := exec.Command("go", "list", "-deps", ".").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(out), "tender-enclave/internal/google\n") {
+		t.Errorf("unexpected package list:\n%s", out)
+	}
+	for _, name := range []string{"googletest", "testenclave", "httptest", "testing"} {
+		if strings.Contains(string(out), name) {
+			t.Errorf("the program includes %s", name)
 		}
 	}
 }

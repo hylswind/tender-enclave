@@ -11,6 +11,12 @@ import (
 	"github.com/hylswind/tender-enclave/internal/google/googletest"
 )
 
+func newIssuer(t *testing.T) *googletest.Issuer {
+	i := googletest.New()
+	t.Cleanup(i.Close)
+	return i
+}
+
 func TestNewUsesGoogle(t *testing.T) {
 	if v := google.New("id"); v.CertsURL != "https://www.googleapis.com/oauth2/v3/certs" {
 		t.Errorf("keys come from %s", v.CertsURL)
@@ -18,7 +24,7 @@ func TestNewUsesGoogle(t *testing.T) {
 }
 
 func TestVerify(t *testing.T) {
-	issuer := googletest.New(t)
+	issuer := newIssuer(t)
 	now := time.Unix(1800000000, 0)
 	v := issuer.Verifier(func() time.Time { return now })
 	good := googletest.Claims("user@example.com", "nonce", now)
@@ -55,7 +61,7 @@ func TestVerify(t *testing.T) {
 		"crit":            issuer.Sign(with(header, "crit", []string{"x"}), good),
 		"no kid":          issuer.Sign(with(header, "kid", nil), good),
 		"unknown kid":     issuer.Sign(with(header, "kid", "key-2"), good),
-		"foreign key":     googletest.New(t).Sign(header, good),
+		"foreign key":     newIssuer(t).Sign(header, good),
 	}
 	for name, c := range map[string][2]any{
 		"wrong issuer":          {"iss", "https://accounts.example.com"},
@@ -85,7 +91,7 @@ func TestVerify(t *testing.T) {
 }
 
 func TestKeyCache(t *testing.T) {
-	issuer := googletest.New(t)
+	issuer := newIssuer(t)
 	now := time.Unix(1800000000, 0)
 	v := issuer.Verifier(func() time.Time { return now })
 	check := func(kid string, wantOK bool, wantFetches int32) {
@@ -112,7 +118,7 @@ func TestKeyCache(t *testing.T) {
 }
 
 func TestUnavailable(t *testing.T) {
-	issuer := googletest.New(t)
+	issuer := newIssuer(t)
 	v := issuer.Verifier(time.Now)
 	issuer.Status.Store(503)
 	token := issuer.Token("a@example.com", "n", time.Now())
