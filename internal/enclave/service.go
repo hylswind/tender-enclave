@@ -145,8 +145,10 @@ func (s *Service) submitTender(call *protocol.InnerCall, cert *protocol.Certific
 	if err != nil {
 		return nil, nil, err
 	}
+	// A seller is an email with a KEM key, so new keys make a new seller. The key
+	// alone is not enough, because it is public and anyone can register it.
 	for _, t := range records.tenders {
-		if t.RequestID != p.RequestID || t.SellerEmail != cert.Email {
+		if t.RequestID != p.RequestID || t.SellerEmail != cert.Email || !bytes.Equal(t.SellerKEMPublicKey, cert.KEMPublicKey) {
 			return nil, nil, reject(protocol.ErrBadRecord, "tender of another request or seller")
 		}
 	}
