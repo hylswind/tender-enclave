@@ -99,6 +99,8 @@ A certificate is the enclave service's signed statement that a user's keys belon
 
 The OpenID Connect nonce for registration is `base64url(SHA-256(KEM public key || signing public key))`.
 
+A buyer is identified by their signing key. A seller is identified by the email and the KEM public key together, so the same email with new keys is a new seller. The KEM key alone is not enough: it is public, and registration does not prove that the caller holds its private key.
+
 On receiving its certificate, a desktop app checks the enclave signature, the role and that both keys are its own.
 
 ## Sealed call
@@ -175,12 +177,12 @@ For an error the frame is always 256 bytes, so the operator cannot tell the code
 | `bad_certificate`, `bad_signature` | Certificate or user signature does not verify |
 | `wrong_role` | Buyer operation with a seller certificate, or the reverse |
 | `bad_id_token` | Google ID token rejected |
-| `bad_record` | A record passed in is missing, or fails its signature, hash or ID check |
+| `bad_record` | A record passed in is missing, fails its signature, hash or ID check, or is a tender of another seller |
 | `outer_mismatch` | Outer header differs from the sealed part |
 | `bad_params` | A parameter breaks an input rule |
 | `expiry_out_of_range` | `expires_at` is not in the future or is too far ahead |
 | `request_expired` | The request no longer accepts tenders |
-| `already_tendered` | This seller already has a tender on the request |
+| `already_tendered` | This seller, with the same email and KEM key, already has a tender on the request |
 | `not_owner` | The caller does not own the request |
 | `retention_ended` | The retention end has passed |
 | `tender_mismatch` | A named tender is not among the records or belongs to another request |
