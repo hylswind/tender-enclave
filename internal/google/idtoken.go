@@ -1,4 +1,5 @@
-// Package google verifies the ID tokens that Google issues to the desktop apps.
+// Package google completes the Google login of a desktop app: it exchanges the
+// authorization code for an ID token and verifies the token.
 package google
 
 import (
@@ -23,6 +24,7 @@ import (
 )
 
 const (
+	tokenURL = "https://oauth2.googleapis.com/token"
 	certsURL = "https://www.googleapis.com/oauth2/v3/certs"
 
 	maxCertsSize = 1 << 20
@@ -34,17 +36,19 @@ const (
 
 var issuers = []string{"https://accounts.google.com", "accounts.google.com"}
 
-// ErrUnavailable means that Google's signing keys could not be fetched, which
-// says nothing about the token.
-var ErrUnavailable = errors.New("google signing keys are unavailable")
+// ErrUnavailable means that Google gave no usable answer, which says nothing
+// about the user.
+var ErrUnavailable = errors.New("google login is unavailable")
 
-// Verifier checks ID tokens against Google's signing keys. New sets every field
-// for real use. Tests replace them to use an issuer of their own.
-type Verifier struct {
-	ClientID string // The expected audience
-	CertsURL string
-	Client   *http.Client
-	Now      func() time.Time
+// Client talks to Google as one OAuth client. New sets every field for real
+// use. Tests replace them to use an issuer of their own.
+type Client struct {
+	ClientID   string // Also the expected audience of an ID token
+	SecretFile string // Read for every exchange, so that it can be replaced
+	TokenURL   string
+	CertsURL   string
+	HTTP       *http.Client
+	Now        func() time.Time
 
 	mu        sync.Mutex
 	keys      map[string]*rsa.PublicKey
@@ -52,14 +56,18 @@ type Verifier struct {
 	lastFetch time.Time
 }
 
-// New returns a verifier for tokens issued by Google to clientID.
-func New(clientID string) *Verifier {
-	return &Verifier{
-		ClientID: clientID,
-		CertsURL: certsURL,
-		Client: &http.Client{
+// New returns a client for the OAuth client with this ID, whose secret is in
+// secretFile.
+func New(clientID, secretFile string) *Client {
+	return &Client{
+		ClientID:   clientID,
+		SecretFile: secretFile,
+		TokenURL:   tokenURL,
+		CertsURL:   certsURL,
+		HTTP: &http.Client{
 			Timeout: 10 * time.Second,
-			// The keys must come from the address above and nowhere else.
+			// The secret must go to the addresses above and the keys must come from
+			// them, and nowhere else.
 			CheckRedirect: func(*http.Request, []*http.Request) error {
 				return errors.New("unexpected redirect")
 			},
@@ -71,7 +79,7 @@ func New(clientID string) *Verifier {
 // Verify checks the signature, issuer, audience, expiry, nonce and
 // email_verified of an ID token and returns its email address. The error wraps
 // ErrUnavailable when the token could not be checked.
-func (v *Verifier) Verify(ctx context.Context, token, nonce string) (string, error) {
+func (c *Client) Verify(ctx context.Context, token, nonce string) (string, error) {
 	parts := strings.Split(token, ".")
 	if len(parts) != 3 {
 		return "", errors.New("token does not have three parts")
@@ -91,7 +99,7 @@ func (v *Verifier) Verify(ctx context.Context, token, nonce string) (string, err
 	if err != nil {
 		return "", errors.New("malformed signature")
 	}
-	key, err := v.key(ctx, header.Kid)
+	key, err := c.key(ctx, header.Kid)
 	if err != nil {
 		return "", err
 	}
@@ -114,9 +122,9 @@ func (v *Verifier) Verify(ctx context.Context, token, nonce string) (string, err
 	switch {
 	case !slices.Contains(issuers, claims.Issuer):
 		return "", errors.New("wrong issuer")
-	case v.ClientID == "" || claims.Audience != v.ClientID:
+	case c.ClientID == "" || claims.Audience != c.ClientID:
 		return "", errors.New("wrong audience")
-	case v.Now().Unix() >= claims.Expiry:
+	case c.Now().Unix() >= claims.Expiry:
 		return "", errors.New("token has expired")
 	case nonce == "" || subtle.ConstantTimeCompare([]byte(claims.Nonce), []byte(nonce)) != 1:
 		return "", errors.New("wrong nonce")
@@ -139,36 +147,36 @@ func decodePart(part string, v any) error {
 
 // key returns the signing key with the given ID and fetches Google's keys when
 // the cached ones have expired or do not include it.
-func (v *Verifier) key(ctx context.Context, kid string) (*rsa.PublicKey, error) {
-	v.mu.Lock()
-	defer v.mu.Unlock()
-	now := v.Now()
-	fresh := now.Before(v.expires)
-	if k := v.keys[kid]; k != nil && fresh {
+func (c *Client) key(ctx context.Context, kid string) (*rsa.PublicKey, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	now := c.Now()
+	fresh := now.Before(c.expires)
+	if k := c.keys[kid]; k != nil && fresh {
 		return k, nil
 	}
-	if fresh && now.Sub(v.lastFetch) < minFetchInterval {
+	if fresh && now.Sub(c.lastFetch) < minFetchInterval {
 		return nil, errors.New("unknown signing key")
 	}
-	keys, maxAge, err := v.fetch(ctx)
+	keys, maxAge, err := c.fetch(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrUnavailable, err)
 	}
-	v.keys, v.lastFetch, v.expires = keys, now, now.Add(max(maxAge, minFetchInterval))
+	c.keys, c.lastFetch, c.expires = keys, now, now.Add(max(maxAge, minFetchInterval))
 	if k := keys[kid]; k != nil {
 		return k, nil
 	}
 	return nil, errors.New("unknown signing key")
 }
 
-func (v *Verifier) fetch(ctx context.Context) (map[string]*rsa.PublicKey, time.Duration, error) {
+func (c *Client) fetch(ctx context.Context) (map[string]*rsa.PublicKey, time.Duration, error) {
 	// A caller that disconnects must not stop a fetch that others wait for. The
 	// client has its own timeout.
-	req, err := http.NewRequestWithContext(context.WithoutCancel(ctx), http.MethodGet, v.CertsURL, nil)
+	req, err := http.NewRequestWithContext(context.WithoutCancel(ctx), http.MethodGet, c.CertsURL, nil)
 	if err != nil {
 		return nil, 0, err
 	}
-	resp, err := v.Client.Do(req)
+	resp, err := c.HTTP.Do(req)
 	if err != nil {
 		return nil, 0, err
 	}

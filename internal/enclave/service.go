@@ -25,7 +25,7 @@ const MaxLifetime = 30 * 24 * time.Hour
 // Service handles sealed calls. It keeps no application data.
 type Service struct {
 	Keys   *Keys
-	Google *google.Verifier
+	Google *google.Client
 	// Retention is how long after its expiry a request still accepts awards.
 	Retention time.Duration
 	Now       func() time.Time
@@ -91,22 +91,38 @@ func (s *Service) register(ctx context.Context, call *protocol.InnerCall, req *p
 	if err := checkOuter(req, call.Op, protocol.Outer{}); err != nil {
 		return nil, nil, err
 	}
-	email, err := s.Google.Verify(ctx, p.IDToken, protocol.GoogleNonce(p.KEMPublicKey, p.SigningPublicKey))
-	if errors.Is(err, google.ErrUnavailable) {
-		log.Print(err)
-		return nil, nil, err
-	}
-	if err == nil {
-		err = protocol.ValidateEmail(email)
-	}
+	email, err := s.googleEmail(ctx, &p)
 	if err != nil {
-		return nil, nil, &protocol.CallError{Code: protocol.ErrBadIDToken, Err: err}
+		return nil, nil, err
 	}
 	cert, err := protocol.IssueCertificate(s.Keys.Signing, protocol.Certificate{
 		Role: *p.Role, IssuedAt: s.Now().Unix(), Email: email,
 		KEMPublicKey: p.KEMPublicKey, SigningPublicKey: p.SigningPublicKey,
 	})
 	return protocol.RegisterResult{Certificate: cert}, nil, err
+}
+
+// googleEmail completes the Google login in p. The nonce in the ID token ties the
+// login to the keys in p, so nobody can use it with keys of their own.
+func (s *Service) googleEmail(ctx context.Context, p *protocol.RegisterParams) (string, error) {
+	var email string
+	token, err := s.Google.Exchange(ctx, p.Code, p.CodeVerifier, p.RedirectURI)
+	if err == nil {
+		email, err = s.Google.Verify(ctx, token, protocol.GoogleNonce(p.KEMPublicKey, p.SigningPublicKey))
+	}
+	if err == nil {
+		err = protocol.ValidateEmail(email)
+	}
+	switch {
+	case err == nil:
+		return email, nil
+	case errors.Is(err, google.ErrUnavailable):
+		log.Print(err)
+		return "", &protocol.CallError{Code: protocol.ErrGoogleUnavailable, Err: err}
+	case errors.Is(err, google.ErrBadCode):
+		return "", &protocol.CallError{Code: protocol.ErrBadCode, Err: err}
+	}
+	return "", &protocol.CallError{Code: protocol.ErrBadIDToken, Err: err}
 }
 
 func (s *Service) createRequest(call *protocol.InnerCall, cert *protocol.Certificate, req *protocol.InvokeRequest) (any, []protocol.Record, error) {

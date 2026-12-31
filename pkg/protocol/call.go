@@ -43,9 +43,13 @@ type InnerCall struct {
 	Params      jsontext.Value `json:"params"`
 }
 
+// RegisterParams holds the result of a Google login in place of an ID token. The
+// enclave service gets the ID token from Google itself.
 type RegisterParams struct {
 	Role             *Role  `json:"role"`
-	IDToken          string `json:"id_token"`
+	Code             string `json:"code"`
+	CodeVerifier     string `json:"code_verifier"`
+	RedirectURI      string `json:"redirect_uri"`
 	KEMPublicKey     Bytes  `json:"kem_public_key"`
 	SigningPublicKey Bytes  `json:"signing_public_key"`
 }
@@ -76,8 +80,8 @@ func (p *RegisterParams) Validate() error {
 	if p.Role == nil || (*p.Role != RoleBuyer && *p.Role != RoleSeller) {
 		return errors.New("invalid role")
 	}
-	if p.IDToken == "" {
-		return errors.New("missing id_token")
+	if err := errors.Join(validateCode(p.Code), validateCodeVerifier(p.CodeVerifier), validateRedirectURI(p.RedirectURI)); err != nil {
+		return err
 	}
 	if _, err := ParseKEMPublicKey(p.KEMPublicKey); err != nil {
 		return err
@@ -158,8 +162,8 @@ func (e *CallError) Error() string { return e.Code + ": " + e.Err.Error() }
 func (e *CallError) Unwrap() error { return e.Err }
 
 // Verify parses the call inside the session and authenticates it. The returned
-// certificate is nil for a register call, whose ID token the caller must still
-// check. Errors are of type *CallError.
+// certificate is nil for a register call, whose Google login the caller must
+// still check. Errors are of type *CallError.
 func (s *Session) Verify(enclave *mldsa.PublicKey) (*InnerCall, *Certificate, error) {
 	fail := func(code string, err error) (*InnerCall, *Certificate, error) {
 		return nil, nil, &CallError{code, err}
