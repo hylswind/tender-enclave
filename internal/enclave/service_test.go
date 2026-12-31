@@ -38,7 +38,7 @@ func newEnv(t *testing.T) *env {
 	e := &env{t: t, issuer: googletest.New(), now: time.Unix(1800000000, 0)}
 	t.Cleanup(e.issuer.Close)
 	now := func() time.Time { return e.now }
-	e.s = &Service{Keys: keys, Google: e.issuer.Verifier(now), Retention: 7 * 24 * time.Hour, Now: now}
+	e.s = &Service{Keys: keys, Google: e.issuer.Client(now), Retention: 7 * 24 * time.Hour, Now: now}
 	server := httptest.NewServer(e.s.Handler())
 	t.Cleanup(server.Close)
 	e.url = server.URL + "/invoke"
@@ -106,10 +106,15 @@ func (u *user) kemPublic(t *testing.T) []byte {
 	return k.PublicKey().Bytes()
 }
 
-func (e *env) registerCall(u *user, role protocol.Role, token string) *protocol.ClientCall {
+const redirectURI = "http://127.0.0.1:50000"
+
+var codeVerifier = strings.Repeat("v", 43)
+
+func (e *env) registerCall(u *user, role protocol.Role, code string) *protocol.ClientCall {
 	e.t.Helper()
 	call, err := protocol.SealCall(e.s.Keys.KEM.PublicKey(), protocol.OpRegister, newID(), protocol.RegisterParams{
-		Role: &role, IDToken: token, KEMPublicKey: u.kemPublic(e.t), SigningPublicKey: u.sign.PublicKey().Bytes(),
+		Role: &role, Code: code, CodeVerifier: codeVerifier, RedirectURI: redirectURI,
+		KEMPublicKey: u.kemPublic(e.t), SigningPublicKey: u.sign.PublicKey().Bytes(),
 	}, nil, nil)
 	if err != nil {
 		e.t.Fatal(err)
@@ -126,14 +131,19 @@ func (e *env) newUser(email string) *user {
 	return &user{email: email, kem: random(protocol.KEMSeedSize), sign: sign}
 }
 
-func (e *env) token(u *user) string {
-	return e.issuer.Token(u.email, protocol.GoogleNonce(u.kemPublic(e.t), u.sign.PublicKey().Bytes()), e.now)
+// code returns an authorization code that Google exchanges for this ID token.
+func (e *env) code(idToken string) string {
+	return e.issuer.Code(googletest.Login{Challenge: googletest.Challenge(codeVerifier), RedirectURI: redirectURI, IDToken: idToken})
+}
+
+func (e *env) login(u *user) string {
+	return e.code(e.issuer.Token(u.email, protocol.GoogleNonce(u.kemPublic(e.t), u.sign.PublicKey().Bytes()), e.now))
 }
 
 func (e *env) register(email string, role protocol.Role) *user {
 	e.t.Helper()
 	u := e.newUser(email)
-	r, writes := e.invoke(protocol.OpRegister, protocol.Outer{}, e.registerCall(u, role, e.token(u)))
+	r, writes := e.invoke(protocol.OpRegister, protocol.Outer{}, e.registerCall(u, role, e.login(u)))
 	if !r.OK || len(writes) != 0 {
 		e.t.Fatalf("register: %q, %d writes", r.Error, len(writes))
 	}
@@ -326,26 +336,38 @@ func TestRegisterRules(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
 	u, other := e.newUser("u@example.com"), e.newUser("other@example.com")
-	call := func(token string) (*protocol.Response, []protocol.Record) {
-		return e.invoke(protocol.OpRegister, protocol.Outer{}, e.registerCall(u, protocol.RoleBuyer, token))
+	call := func(code string) (*protocol.Response, []protocol.Record) {
+		return e.invoke(protocol.OpRegister, protocol.Outer{}, e.registerCall(u, protocol.RoleBuyer, code))
 	}
-	r, w := call(e.token(other)) // The nonce covers another user's keys.
+	r, w := call(e.login(other)) // The nonce covers another user's keys.
 	e.wantError(protocol.ErrBadIDToken, r, w)
-	r, w = call("header.payload.signature")
+	r, w = call(e.code("header.payload.signature"))
 	e.wantError(protocol.ErrBadIDToken, r, w)
+	r, w = call("unknown")
+	e.wantError(protocol.ErrBadCode, r, w)
+	used := e.login(u)
+	if r, _ := call(used); !r.OK {
+		t.Errorf("register: %q", r.Error)
+	}
+	r, w = call(used)
+	e.wantError(protocol.ErrBadCode, r, w)
 	nonAddress := *u
 	nonAddress.email = "名@example.com"
-	r, w = call(e.token(&nonAddress))
+	r, w = call(e.login(&nonAddress))
 	e.wantError(protocol.ErrBadIDToken, r, w)
-	r, w = e.invoke(protocol.OpRegister, protocol.Outer{}, e.registerCall(u, 2, e.token(u)))
+	r, w = e.invoke(protocol.OpRegister, protocol.Outer{}, e.registerCall(u, 2, e.login(u)))
 	e.wantError(protocol.ErrBadParams, r, w)
-	r, w = e.invoke(protocol.OpRegister, protocol.Outer{RequestID: newID()}, e.registerCall(u, protocol.RoleBuyer, e.token(u)))
+	r, w = e.invoke(protocol.OpRegister, protocol.Outer{RequestID: newID()}, e.registerCall(u, protocol.RoleBuyer, e.login(u)))
 	e.wantError(protocol.ErrOuterMismatch, r, w)
 
 	e = newEnv(t)
+	e.issuer.TokenStatus.Store(503)
+	r, w = e.invoke(protocol.OpRegister, protocol.Outer{}, e.registerCall(u, protocol.RoleBuyer, e.login(u)))
+	e.wantError(protocol.ErrGoogleUnavailable, r, w)
+	e.issuer.TokenStatus.Store(0)
 	e.issuer.Status.Store(503)
-	r, w = e.invoke(protocol.OpRegister, protocol.Outer{}, e.registerCall(u, protocol.RoleBuyer, e.token(u)))
-	e.wantError(protocol.ErrInternal, r, w)
+	r, w = e.invoke(protocol.OpRegister, protocol.Outer{}, e.registerCall(u, protocol.RoleBuyer, e.login(u)))
+	e.wantError(protocol.ErrGoogleUnavailable, r, w)
 }
 
 func TestSizesDoNotDependOnEmail(t *testing.T) {
@@ -354,7 +376,7 @@ func TestSizesDoNotDependOnEmail(t *testing.T) {
 	sizes := map[string]bool{}
 	for _, email := range []string{"a@b.co", strings.Repeat("x", 60) + "@example.com"} {
 		u := e.newUser(email)
-		call := e.registerCall(u, protocol.RoleBuyer, e.token(u))
+		call := e.registerCall(u, protocol.RoleBuyer, e.login(u))
 		buyer := e.register(email, protocol.RoleBuyer)
 		seller := e.register("seller@example.com", protocol.RoleSeller)
 		requestID, request := e.create(buyer)
@@ -513,7 +535,7 @@ func TestSameEmailWithNewKeys(t *testing.T) {
 	// Another email cannot take over a seller by registering the same KEM key.
 	thief := e.newUser("thief@example.com")
 	thief.kem = before.kem
-	reply, _ := e.invoke(protocol.OpRegister, protocol.Outer{}, e.registerCall(thief, protocol.RoleSeller, e.token(thief)))
+	reply, _ := e.invoke(protocol.OpRegister, protocol.Outer{}, e.registerCall(thief, protocol.RoleSeller, e.login(thief)))
 	thief.cert = result[protocol.RegisterResult](t, reply).Certificate
 	r, w = e.submit(thief, id, request, old)
 	e.wantError(protocol.ErrBadRecord, r, w)

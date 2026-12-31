@@ -3,8 +3,9 @@
 // who can reach it can get a certificate for any email. For tests only.
 //
 // It prints one line of JSON with its address and public keys, and runs until
-// standard input closes. Besides POST /invoke it serves POST /token, which takes
-// { "email", "nonce" } and answers { "id_token" }.
+// standard input closes. Besides POST /invoke it serves POST /login, which
+// plays the browser: it takes { "email", "nonce", "code_challenge", "redirect_uri" }
+// and answers { "code" }.
 package main
 
 import (
@@ -29,13 +30,15 @@ type hello struct {
 	SigningPublicKey protocol.Bytes `json:"signing_public_key"`
 }
 
-type tokenRequest struct {
-	Email string `json:"email"`
-	Nonce string `json:"nonce"`
+type loginRequest struct {
+	Email         string `json:"email"`
+	Nonce         string `json:"nonce"`
+	CodeChallenge string `json:"code_challenge"`
+	RedirectURI   string `json:"redirect_uri"`
 }
 
-type tokenReply struct {
-	IDToken string `json:"id_token"`
+type loginReply struct {
+	Code string `json:"code"`
 }
 
 func main() {
@@ -54,18 +57,20 @@ func run(listen string, retention time.Duration, stdin io.Reader, stdout io.Writ
 	}
 	issuer := googletest.New()
 	defer issuer.Close()
-	service := &enclave.Service{Keys: keys, Google: issuer.Verifier(time.Now), Retention: retention, Now: time.Now}
+	service := &enclave.Service{Keys: keys, Google: issuer.Client(time.Now), Retention: retention, Now: time.Now}
 
 	mux := http.NewServeMux()
 	mux.Handle("/invoke", service.Handler())
-	mux.HandleFunc("POST /token", func(w http.ResponseWriter, r *http.Request) {
-		var req tokenRequest
+	mux.HandleFunc("POST /login", func(w http.ResponseWriter, r *http.Request) {
+		var req loginRequest
 		if err := json.UnmarshalRead(r.Body, &req, json.RejectUnknownMembers(true)); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		json.MarshalWrite(w, tokenReply{issuer.Token(req.Email, req.Nonce, time.Now())})
+		json.MarshalWrite(w, loginReply{issuer.Code(googletest.Login{
+			Challenge: req.CodeChallenge, RedirectURI: req.RedirectURI, IDToken: issuer.Token(req.Email, req.Nonce, time.Now()),
+		})})
 	})
 
 	listener, err := net.Listen("tcp", listen)

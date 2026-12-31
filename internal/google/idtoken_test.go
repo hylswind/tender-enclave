@@ -18,15 +18,16 @@ func newIssuer(t *testing.T) *googletest.Issuer {
 }
 
 func TestNewUsesGoogle(t *testing.T) {
-	if v := google.New("id"); v.CertsURL != "https://www.googleapis.com/oauth2/v3/certs" {
-		t.Errorf("keys come from %s", v.CertsURL)
+	c := google.New("id", "file")
+	if c.CertsURL != "https://www.googleapis.com/oauth2/v3/certs" || c.TokenURL != "https://oauth2.googleapis.com/token" {
+		t.Errorf("uses %s and %s", c.CertsURL, c.TokenURL)
 	}
 }
 
 func TestVerify(t *testing.T) {
 	issuer := newIssuer(t)
 	now := time.Unix(1800000000, 0)
-	v := issuer.Verifier(func() time.Time { return now })
+	c := issuer.Client(func() time.Time { return now })
 	good := googletest.Claims("user@example.com", "nonce", now)
 	header := map[string]any{"alg": "RS256", "kid": issuer.KeyID}
 	with := func(m map[string]any, k string, val any) map[string]any {
@@ -43,7 +44,7 @@ func TestVerify(t *testing.T) {
 		"full issuer":  valid,
 		"short issuer": issuer.Sign(header, with(good, "iss", "accounts.google.com")),
 	} {
-		if email, err := v.Verify(t.Context(), token, "nonce"); err != nil || email != "user@example.com" {
+		if email, err := c.Verify(t.Context(), token, "nonce"); err != nil || email != "user@example.com" {
 			t.Errorf("%s: %q, %v", name, email, err)
 		}
 	}
@@ -63,7 +64,7 @@ func TestVerify(t *testing.T) {
 		"unknown kid":     issuer.Sign(with(header, "kid", "key-2"), good),
 		"foreign key":     newIssuer(t).Sign(header, good),
 	}
-	for name, c := range map[string][2]any{
+	for name, claim := range map[string][2]any{
 		"wrong issuer":          {"iss", "https://accounts.example.com"},
 		"no issuer":             {"iss", nil},
 		"wrong audience":        {"aud", "another-client"},
@@ -78,14 +79,14 @@ func TestVerify(t *testing.T) {
 		"email_verified string": {"email_verified", "true"},
 		"no email":              {"email", nil},
 	} {
-		bad[name] = issuer.Sign(header, with(good, c[0].(string), c[1]))
+		bad[name] = issuer.Sign(header, with(good, claim[0].(string), claim[1]))
 	}
 	for name, token := range bad {
-		if _, err := v.Verify(t.Context(), token, "nonce"); err == nil || errors.Is(err, google.ErrUnavailable) {
+		if _, err := c.Verify(t.Context(), token, "nonce"); err == nil || errors.Is(err, google.ErrUnavailable) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
-	if _, err := v.Verify(t.Context(), issuer.Sign(header, with(good, "nonce", nil)), ""); err == nil {
+	if _, err := c.Verify(t.Context(), issuer.Sign(header, with(good, "nonce", nil)), ""); err == nil {
 		t.Error("accepted an empty nonce")
 	}
 }
@@ -93,11 +94,11 @@ func TestVerify(t *testing.T) {
 func TestKeyCache(t *testing.T) {
 	issuer := newIssuer(t)
 	now := time.Unix(1800000000, 0)
-	v := issuer.Verifier(func() time.Time { return now })
+	c := issuer.Client(func() time.Time { return now })
 	check := func(kid string, wantOK bool, wantFetches int32) {
 		t.Helper()
 		token := issuer.Sign(map[string]any{"alg": "RS256", "kid": kid}, googletest.Claims("a@example.com", "n", now))
-		if _, err := v.Verify(t.Context(), token, "n"); (err == nil) != wantOK {
+		if _, err := c.Verify(t.Context(), token, "n"); (err == nil) != wantOK {
 			t.Errorf("%s: %v", kid, err)
 		}
 		if n := issuer.Fetches.Load(); n != wantFetches {
@@ -119,14 +120,14 @@ func TestKeyCache(t *testing.T) {
 
 func TestUnavailable(t *testing.T) {
 	issuer := newIssuer(t)
-	v := issuer.Verifier(time.Now)
+	c := issuer.Client(time.Now)
 	issuer.Status.Store(503)
 	token := issuer.Token("a@example.com", "n", time.Now())
-	if _, err := v.Verify(t.Context(), token, "n"); !errors.Is(err, google.ErrUnavailable) {
+	if _, err := c.Verify(t.Context(), token, "n"); !errors.Is(err, google.ErrUnavailable) {
 		t.Errorf("got %v", err)
 	}
 	issuer.Status.Store(0)
-	if _, err := v.Verify(t.Context(), token, "n"); err != nil {
+	if _, err := c.Verify(t.Context(), token, "n"); err != nil {
 		t.Error(err)
 	}
 }

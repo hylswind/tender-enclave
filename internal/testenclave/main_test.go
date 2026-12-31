@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hylswind/tender-enclave/internal/google/googletest"
 	"github.com/hylswind/tender-enclave/pkg/protocol"
 )
 
@@ -51,15 +52,16 @@ func TestRegister(t *testing.T) {
 		t.Fatal(err)
 	}
 	kemKey, signKey := kem.PublicKey().Bytes(), sign.PublicKey().Bytes()
-	var token tokenReply
-	post("/token", tokenRequest{"user@example.com", protocol.GoogleNonce(kemKey, signKey)}, &token)
+	verifier, redirect := strings.Repeat("v", 43), "http://127.0.0.1:50000"
+	var login loginReply
+	post("/login", loginRequest{"user@example.com", protocol.GoogleNonce(kemKey, signKey), googletest.Challenge(verifier), redirect}, &login)
 	enclaveKEM, err := protocol.ParseKEMPublicKey(h.KEMPublicKey)
 	if err != nil {
 		t.Fatal(err)
 	}
 	role := protocol.RoleSeller
 	call, err := protocol.SealCall(enclaveKEM, protocol.OpRegister, strings.Repeat("0", 32), protocol.RegisterParams{
-		Role: &role, IDToken: token.IDToken, KEMPublicKey: kemKey, SigningPublicKey: signKey,
+		Role: &role, Code: login.Code, CodeVerifier: verifier, RedirectURI: redirect, KEMPublicKey: kemKey, SigningPublicKey: signKey,
 	}, nil, nil)
 	if err != nil {
 		t.Fatal(err)

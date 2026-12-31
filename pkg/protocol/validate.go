@@ -32,6 +32,10 @@ var (
 	idPattern       = regexp.MustCompile(`\A[0-9a-f]{32}\z`)
 	pricePattern    = regexp.MustCompile(`\A(0|[1-9][0-9]{0,14})(\.[0-9]{1,4})?\z`)
 	currencyPattern = regexp.MustCompile(`\A[A-Z]{3}\z`)
+
+	codePattern         = regexp.MustCompile(`\A[!-~]{1,512}\z`)
+	codeVerifierPattern = regexp.MustCompile(`\A[A-Za-z0-9._~-]{43,128}\z`)
+	redirectURIPattern  = regexp.MustCompile(`\Ahttp://127\.0\.0\.1:[1-9][0-9]{0,4}\z`)
 )
 
 func ValidateID(s string) error {
@@ -63,6 +67,27 @@ func ValidatePrice(s string) error {
 func ValidateCurrency(s string) error {
 	if !currencyPattern.MatchString(s) {
 		return errors.New("invalid currency")
+	}
+	return nil
+}
+
+func validateCode(s string) error {
+	if !codePattern.MatchString(s) {
+		return errors.New("invalid code")
+	}
+	return nil
+}
+
+func validateCodeVerifier(s string) error {
+	if !codeVerifierPattern.MatchString(s) {
+		return errors.New("invalid code_verifier")
+	}
+	return nil
+}
+
+func validateRedirectURI(s string) error {
+	if !redirectURIPattern.MatchString(s) {
+		return errors.New("redirect_uri is not a port of 127.0.0.1")
 	}
 	return nil
 }

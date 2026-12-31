@@ -25,6 +25,7 @@ type config struct {
 	keyFile        string
 	publicKeysFile string
 	googleClientID string
+	secretFile     string
 	retention      time.Duration
 }
 
@@ -32,10 +33,11 @@ func loadConfig(getenv func(string) string) (config, error) {
 	c := config{retention: defaultRetention}
 	var errs []error
 	for name, dst := range map[string]*string{
-		"ENCLAVE_LISTEN_ADDR":      &c.listenAddr,
-		"ENCLAVE_KEY_FILE":         &c.keyFile,
-		"ENCLAVE_PUBLIC_KEYS_FILE": &c.publicKeysFile,
-		"ENCLAVE_GOOGLE_CLIENT_ID": &c.googleClientID,
+		"ENCLAVE_LISTEN_ADDR":               &c.listenAddr,
+		"ENCLAVE_KEY_FILE":                  &c.keyFile,
+		"ENCLAVE_PUBLIC_KEYS_FILE":          &c.publicKeysFile,
+		"ENCLAVE_GOOGLE_CLIENT_ID":          &c.googleClientID,
+		"ENCLAVE_GOOGLE_CLIENT_SECRET_FILE": &c.secretFile,
 	} {
 		if *dst = getenv(name); *dst == "" {
 			errs = append(errs, fmt.Errorf("%s is not set", name))
@@ -72,8 +74,13 @@ func run() error {
 	if err := keys.WritePublicKeys(c.publicKeysFile); err != nil {
 		return err
 	}
+	client := google.New(c.googleClientID, c.secretFile)
+	if _, err := client.Secret(); err != nil {
+		// Not fatal, because the file can be written later.
+		log.Printf("nobody can sign in until the Google client secret is there: %v", err)
+	}
 	service := &enclave.Service{
-		Keys: keys, Google: google.New(c.googleClientID), Retention: c.retention, Now: time.Now,
+		Keys: keys, Google: client, Retention: c.retention, Now: time.Now,
 	}
 	server := &http.Server{
 		Handler:           service.Handler(),

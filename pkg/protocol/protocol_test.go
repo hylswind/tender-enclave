@@ -163,7 +163,8 @@ func TestCallsFromJS(t *testing.T) {
 			switch v.Op {
 			case OpRegister:
 				var p RegisterParams
-				if err := DecodeParams(call, &p); err != nil || *p.Role != RoleBuyer || p.IDToken != "header.payload.signature" ||
+				if err := DecodeParams(call, &p); err != nil || *p.Role != RoleBuyer || p.Code != "4/authorization-code" ||
+					p.CodeVerifier != strings.Repeat("v", 43) || p.RedirectURI != "http://127.0.0.1:50000" ||
 					!bytes.Equal(p.KEMPublicKey, k.Buyer.KEMPublicKey) || !bytes.Equal(p.SigningPublicKey, k.Buyer.SigningPublicKey) {
 					t.Errorf("unexpected params: %v", err)
 				}
@@ -294,7 +295,7 @@ func TestFixedSizes(t *testing.T) {
 	for i, email := range []string{"a@b.co", strings.Repeat("x", 242) + "@example.com"} {
 		role := Role(i)
 		cert := ok(IssueCertificate(enclave, Certificate{role, 1, email, k.Buyer.KEMPublicKey, k.Buyer.SigningPublicKey}))(t)
-		reg := ok(SealCall(enclaveKEM, OpRegister, strings.Repeat("0", 32), RegisterParams{&role, strings.Repeat("t", 900+len(email)), k.Buyer.KEMPublicKey, k.Buyer.SigningPublicKey}, nil, nil))(t)
+		reg := ok(SealCall(enclaveKEM, OpRegister, strings.Repeat("0", 32), RegisterParams{&role, strings.Repeat("c", 1+len(email)), "", "", k.Buyer.KEMPublicKey, k.Buyer.SigningPublicKey}, nil, nil))(t)
 		req := ok(NewRequestRecord(enclave, k.StorageKey, RequestPublic{RequestID: tender.RequestID}, Owner{email, k.Buyer.KEMPublicKey, k.Buyer.SigningPublicKey}))(t)
 		award := ok(NewAwardRecord(enclave, tender, email, 1))(t)
 		sizes[[4]int{len(cert), len(reg.Sealed), len(req.SealedOwner), len(award.SealedContact)}] = true
@@ -303,8 +304,36 @@ func TestFixedSizes(t *testing.T) {
 		t.Errorf("sizes differ: %v", sizes)
 	}
 	role := RoleBuyer
-	if _, err := SealCall(enclaveKEM, OpRegister, strings.Repeat("0", 32), RegisterParams{&role, strings.Repeat("t", 8192), nil, nil}, nil, nil); err == nil {
+	if _, err := SealCall(enclaveKEM, OpRegister, strings.Repeat("0", 32), RegisterParams{&role, strings.Repeat("c", 8192), "", "", nil, nil}, nil, nil); err == nil {
 		t.Error("oversized register call accepted")
+	}
+}
+
+func TestRegisterParams(t *testing.T) {
+	k := load[keySet](t, "keys.json")
+	role := RoleBuyer
+	verifier := strings.Repeat("v", 43)
+	for _, c := range []struct {
+		code, verifier, redirect string
+		valid                    bool
+	}{
+		{"4/0A-b_c", verifier, "http://127.0.0.1:1", true},
+		{strings.Repeat("c", 512), strings.Repeat("a-._~", 25), "http://127.0.0.1:65535", true},
+		{"", verifier, "http://127.0.0.1:1", false},
+		{"a b", verifier, "http://127.0.0.1:1", false},
+		{strings.Repeat("c", 513), verifier, "http://127.0.0.1:1", false},
+		{"c", verifier[1:], "http://127.0.0.1:1", false},
+		{"c", strings.Repeat("v", 129), "http://127.0.0.1:1", false},
+		{"c", verifier + "+", "http://127.0.0.1:1", false},
+		{"c", verifier, "http://127.0.0.1", false},
+		{"c", verifier, "http://127.0.0.1:1/", false},
+		{"c", verifier, "http://localhost:1", false},
+		{"c", verifier, "https://example.com", false},
+	} {
+		p := RegisterParams{&role, c.code, c.verifier, c.redirect, k.Buyer.KEMPublicKey, k.Buyer.SigningPublicKey}
+		if err := p.Validate(); (err == nil) != c.valid {
+			t.Errorf("%.20q %.50q %q: %v", c.code, c.verifier, c.redirect, err)
+		}
 	}
 }
 
@@ -337,7 +366,7 @@ func TestVerifyRejects(t *testing.T) {
 	if got := code(ok(sealFrame(kem.PublicKey(), append([]byte{frameRegister}, frame...)))(t)); got != ErrBadCall {
 		t.Errorf("unsigned award: %s", got)
 	}
-	if err := DecodeParams(&InnerCall{Params: jsontext.Value(`{"id_token":"x"}`)}, &RegisterParams{}); err == nil {
+	if err := DecodeParams(&InnerCall{Params: jsontext.Value(`{"code":"x"}`)}, &RegisterParams{}); err == nil {
 		t.Error("register without a role accepted")
 	}
 	if err := DecodeParams(&InnerCall{Params: jsontext.Value(`{"request_id":"` + id + `","tender_ids":["` + id + `"],"x":1}`)}, &AwardParams{}); err == nil {
