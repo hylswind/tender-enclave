@@ -97,7 +97,18 @@ A certificate is the enclave service's signed statement that a user's keys belon
 | 1448 | 1952 | User signing public key |
 | 3400 | 3309 | Enclave signature over bytes 0 to 3399 |
 
-The OpenID Connect nonce for registration is `base64url(SHA-256(KEM public key || signing public key))`.
+### Google login
+
+The app and the enclave service share the OAuth 2.0 authorization code flow of one Google client:
+
+1. The app opens Google's authorization page in the browser, with scope `openid email`, a PKCE challenge (S256), a redirect to a port of `127.0.0.1` and the OpenID Connect nonce `base64url(SHA-256(KEM public key || signing public key))`.
+2. Google redirects the browser to that port with an authorization code. The app sends the code, the PKCE verifier and the redirect URI in a `register` call.
+3. The enclave service exchanges them for an ID token at Google's token endpoint, with the client secret that only it holds.
+4. It verifies the signature, issuer, audience, expiry, nonce and `email_verified` of the ID token.
+
+The nonce ties the login to the keys, so a code is of no use with other keys. Google accepts a code once.
+
+### Identity
 
 A buyer is identified by their signing key. A seller is identified by the email and the KEM public key together, so the same email with new keys is a new seller. The KEM key alone is not enough: it is public, and registration does not prove that the caller holds its private key.
 
@@ -130,7 +141,7 @@ The inner call is JSON:
 
 | op | params | Outer header fields |
 | --- | --- | --- |
-| `register` | `role` (number 0 or 1), `id_token` (string), `kem_public_key`, `signing_public_key` | none |
+| `register` | `role` (number 0 or 1), `code`, `code_verifier`, `redirect_uri` (strings), `kem_public_key`, `signing_public_key` | none |
 | `create_request` | `request_id`, `title`, `description`, `tags` (array of strings), `expires_at` | none |
 | `submit_tender` | `request_id`, `price` (string), `currency`, `message` | `request_id`, `seller_email` |
 | `award` | `request_id`, `tender_ids` (array) | `request_id`, `tender_ids` |
@@ -143,6 +154,9 @@ Text length is counted in Unicode code points.
 
 | Field | Rule |
 | --- | --- |
+| `code` | 1 to 512 printable ASCII characters (0x21 to 0x7e) |
+| `code_verifier` | 43 to 128 characters of `A-Z a-z 0-9 - . _ ~` |
+| `redirect_uri` | `http://127.0.0.1:<port>`, without a path |
 | `title` | 1 to 200, no control characters (U+0000 to U+001F, U+007F) |
 | `description`, `message` | 1 to 10000, no U+0000, which PostgreSQL cannot store |
 | All three | Not only spaces, tabs and line breaks |
@@ -176,7 +190,9 @@ For an error the frame is always 256 bytes, so the operator cannot tell the code
 | `bad_call` | Malformed frame or inner call |
 | `bad_certificate`, `bad_signature` | Certificate or user signature does not verify |
 | `wrong_role` | Buyer operation with a seller certificate, or the reverse |
-| `bad_id_token` | Google ID token rejected |
+| `bad_code` | Google rejects the authorization code, the verifier or the redirect URI |
+| `bad_id_token` | The ID token from Google fails a check, such as the nonce |
+| `google_unavailable` | Google gives no usable answer, or does not accept the client ID or secret of the enclave service |
 | `bad_record` | A record passed in is missing, fails its signature, hash or ID check, or is a tender of another seller |
 | `outer_mismatch` | Outer header differs from the sealed part |
 | `bad_params` | A parameter breaks an input rule |
