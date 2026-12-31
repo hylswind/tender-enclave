@@ -493,6 +493,43 @@ func TestSubmitTenderRules(t *testing.T) {
 	e.wantError(protocol.ErrRequestExpired, r, w)
 }
 
+// A seller who signs in again has new keys and is a new seller. The buyer can
+// choose the tenders of both.
+func TestSameEmailWithNewKeys(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	buyer := e.register("buyer@example.com", protocol.RoleBuyer)
+	before := e.register("seller@example.com", protocol.RoleSeller)
+	after := e.register("seller@example.com", protocol.RoleSeller)
+	id, request := e.create(buyer)
+	first, old := e.tender(before, id, request)
+	second, renewed := e.tender(after, id, request)
+
+	r, w := e.submit(after, id, request, old)
+	e.wantError(protocol.ErrBadRecord, r, w)
+	r, w = e.submit(after, id, request, renewed)
+	e.wantError(protocol.ErrAlreadyTendered, r, w)
+
+	// Another email cannot take over a seller by registering the same KEM key.
+	thief := e.newUser("thief@example.com")
+	thief.kem = before.kem
+	reply, _ := e.invoke(protocol.OpRegister, protocol.Outer{}, e.registerCall(thief, protocol.RoleSeller, e.token(thief)))
+	thief.cert = result[protocol.RegisterResult](t, reply).Certificate
+	r, w = e.submit(thief, id, request, old)
+	e.wantError(protocol.ErrBadRecord, r, w)
+
+	r, awards := e.award(buyer, id, []string{first, second}, request, old, renewed)
+	if !r.OK || len(awards) != 2 {
+		t.Fatalf("award: %q, %d writes", r.Error, len(awards))
+	}
+	for i, u := range []*user{before, after} {
+		email, err := protocol.DecodeEmail(u.open(t, protocol.InfoSealedContact, awards[i].SealedContact))
+		if err != nil || email != buyer.email {
+			t.Errorf("contact is %q, %v", email, err)
+		}
+	}
+}
+
 func TestAwardRules(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
